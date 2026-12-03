@@ -3,7 +3,117 @@ let activeDirectory = new Set();
 let autoRefreshTimer = null;
 const REFRESH_INTERVAL_MS = 15 * 60 * 1000; // Auto-refresco cada 15 minutos
 
+// ==========================================
+// GESTIÓN DE TEMAS PERSONALIZADOS (PERSISTENTE)
+// ==========================================
+const THEMES = {
+    amber:   { color: '#f59e0b', lightColor: '#d97706', hover: '#fbbf24', soft: 'rgba(245, 158, 11, 0.14)' },
+    cyan:    { color: '#06b6d4', lightColor: '#0284c7', hover: '#22d3ee', soft: 'rgba(6, 182, 212, 0.14)' },
+    emerald: { color: '#10b981', lightColor: '#059669', hover: '#34d399', soft: 'rgba(16, 185, 129, 0.14)' },
+    violet:  { color: '#8b5cf6', lightColor: '#7c3aed', hover: '#a78bfa', soft: 'rgba(139, 92, 246, 0.14)' },
+    rose:    { color: '#f43f5e', lightColor: '#e11d48', hover: '#fb7185', soft: 'rgba(244, 63, 94, 0.14)' }
+};
+
+const BG_MODES = {
+    midnight: { icon: '🌙', label: 'Midnight Dark', isLight: false },
+    carbon:   { icon: '🖤', label: 'Carbon Black',  isLight: false },
+    navy:     { icon: '🌊', label: 'Deep Navy',     isLight: false },
+    daylight: { icon: '☀️', label: 'Daylight Pure (Blanco)', isLight: true },
+    sand:     { icon: '🍦', label: 'Warm Sand (Crema)',      isLight: true }
+};
+
+function applySavedTheme() {
+    const savedAccent = localStorage.getItem('eqfp_theme_accent') || 'amber';
+    const savedBg = localStorage.getItem('eqfp_theme_bg') || 'midnight';
+    applyBgMode(savedBg, false);
+    setAgentTheme(savedAccent, false);
+}
+
+function setAgentTheme(themeKey, refreshNav = true) {
+    const t = THEMES[themeKey] || THEMES.amber;
+    const currentBg = localStorage.getItem('eqfp_theme_bg') || 'midnight';
+    const isLight = BG_MODES[currentBg]?.isLight || false;
+
+    document.documentElement.style.setProperty('--accent-color', isLight ? t.lightColor : t.color);
+    document.documentElement.style.setProperty('--accent-hover', t.hover);
+    document.documentElement.style.setProperty('--accent-soft', t.soft);
+    localStorage.setItem('eqfp_theme_accent', themeKey);
+
+    if (refreshNav) {
+        updateActiveTabStyles(currentSection);
+    }
+}
+
+function toggleBgMode() {
+    const keys = Object.keys(BG_MODES);
+    const current = localStorage.getItem('eqfp_theme_bg') || 'midnight';
+    const nextIdx = (keys.indexOf(current) + 1) % keys.length;
+    const nextKey = keys[nextIdx];
+    localStorage.setItem('eqfp_theme_bg', nextKey);
+    applyBgMode(nextKey, true);
+}
+
+function applyBgMode(modeKey, reApplyAccent = true) {
+    const htmlEl = document.documentElement;
+    const btn = document.getElementById('bg-mode-btn');
+    const mode = BG_MODES[modeKey] || BG_MODES.midnight;
+
+    // Limpiar clases y estilos inline previos
+    htmlEl.classList.remove('theme-daylight', 'theme-sand', 'is-light-mode');
+    htmlEl.style.removeProperty('--bg-main');
+    htmlEl.style.removeProperty('--bg-panel');
+    htmlEl.style.removeProperty('--bg-sub');
+    htmlEl.style.removeProperty('--text-main');
+    htmlEl.style.removeProperty('--text-muted');
+    htmlEl.style.removeProperty('--border-color');
+    htmlEl.style.removeProperty('--table-head-bg');
+    htmlEl.style.removeProperty('--table-head-text');
+    htmlEl.style.removeProperty('--table-hover');
+    htmlEl.style.removeProperty('--total-row-bg');
+    htmlEl.style.removeProperty('--scroll-track');
+
+    if (modeKey === 'daylight') {
+        htmlEl.classList.add('theme-daylight', 'is-light-mode');
+        if (btn) {
+            btn.className = "text-xs font-bold px-2.5 py-0.5 rounded-lg bg-sky-100 text-sky-800 border border-sky-300 hover:scale-110 transition-all shadow-sm flex items-center gap-1";
+        }
+    } else if (modeKey === 'sand') {
+        htmlEl.classList.add('theme-sand', 'is-light-mode');
+        if (btn) {
+            btn.className = "text-xs font-bold px-2.5 py-0.5 rounded-lg bg-amber-100 text-amber-900 border border-amber-300 hover:scale-110 transition-all shadow-sm flex items-center gap-1";
+        }
+    } else {
+        if (modeKey === 'carbon') {
+            htmlEl.style.setProperty('--bg-main', '#09090b');
+            htmlEl.style.setProperty('--bg-panel', '#18181b');
+            htmlEl.style.setProperty('--bg-sub', '#09090b');
+        } else if (modeKey === 'navy') {
+            htmlEl.style.setProperty('--bg-main', '#071326');
+            htmlEl.style.setProperty('--bg-panel', '#0b1c38');
+            htmlEl.style.setProperty('--bg-sub', '#071326');
+        }
+
+        if (btn) {
+            btn.className = "text-xs font-bold px-2.5 py-0.5 rounded-lg bg-slate-800 text-white hover:scale-110 transition-all shadow-sm flex items-center gap-1";
+        }
+    }
+
+    if (btn) {
+        btn.textContent = mode.icon;
+        btn.title = `Fondo actual: ${mode.label} (Clic para cambiar)`;
+    }
+
+    if (reApplyAccent) {
+        const currentAccent = localStorage.getItem('eqfp_theme_accent') || 'amber';
+        setAgentTheme(currentAccent, true);
+    }
+}
+
+// ==========================================
+// INICIALIZACIÓN
+// ==========================================
 document.addEventListener('DOMContentLoaded', () => {
+    applySavedTheme();
     initDashboard();
     startAutoRefresh();
 });
@@ -48,20 +158,23 @@ async function loadDirectoryData() {
     }
 }
 
-async function switchSection(section) {
-    currentSection = section;
-
-    const tabs = ['daily', 'weekly', 'mtd', 'productivity', 'commissions', 'call-review', 'call-summary', 'adherence', 'directory'];
+function updateActiveTabStyles(section) {
+    const tabs = ['daily', 'weekly', 'mtd', 'productivity', 'commissions', 'call-review', 'call-summary', 'adherence', 'directory', 'links'];
     tabs.forEach(t => {
         const btn = document.getElementById(`tab-${t}`);
         if (btn) {
             if (t === section) {
-                btn.className = "px-4 py-2 text-xs font-bold bg-amber-500/10 text-amber-400 border-b-2 border-amber-400 rounded-t-lg backdrop-blur-sm transition-all";
+                btn.className = "px-4 py-2 text-xs font-bold theme-soft-bg theme-text border-b-2 theme-border rounded-t-lg transition-all";
             } else {
-                btn.className = "px-4 py-2 text-xs font-medium text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 rounded-t-lg transition-all";
+                btn.className = "px-4 py-2 text-xs font-medium theme-muted hover:opacity-75 rounded-t-lg transition-all";
             }
         }
     });
+}
+
+async function switchSection(section) {
+    currentSection = section;
+    updateActiveTabStyles(section);
 
     if (['daily', 'weekly', 'mtd'].includes(section)) {
         await loadPeriodData(section);
@@ -100,7 +213,7 @@ async function loadPeriodData(period) {
         }
 
         if (results.length === 0) {
-            container.innerHTML = `<div class="p-8 bg-slate-900 border border-slate-800 rounded-2xl text-slate-400 text-center text-xs">No hay registros disponibles para la sección seleccionada.</div>`;
+            container.innerHTML = `<div class="p-8 theme-panel border rounded-2xl theme-muted text-center text-xs">No hay registros disponibles para la sección seleccionada.</div>`;
         } else {
             renderConsolidatedView(results, totalActiveAgents);
         }
@@ -184,13 +297,12 @@ function renderConsolidatedView(campaignsData, totalAgents) {
         if (!c.rows || c.rows.length === 0) return;
 
         const tableCard = document.createElement('div');
-        tableCard.className = "bg-slate-900/80 backdrop-blur-md rounded-2xl border border-slate-800 shadow-xl overflow-hidden";
+        tableCard.className = "theme-panel rounded-2xl border shadow-xl overflow-hidden";
 
         const headerRow = c.rows[0] || [];
         const bodyRows = c.rows.slice(1);
         const headerTitle = c.name + (c.sheetTitle || '');
 
-        // CONSTRUCCIÓN SEGURA DE ENCABEZADOS SIN USAR INTERPOLACIÓN PROPENSAS A ERRORES
         let headerThs = '';
         for (let j = 0; j < headerRow.length; j++) {
             const colVal = (headerRow[j] !== undefined && headerRow[j] !== null) ? headerRow[j].toString().trim() : '';
@@ -198,10 +310,10 @@ function renderConsolidatedView(campaignsData, totalAgents) {
         }
 
         let tableHtml = `
-            <div class="bg-gradient-to-r from-slate-900 via-slate-800 to-slate-900 border-b border-slate-800 px-6 py-3 flex justify-between items-center">
+            <div class="card-header-bar bg-slate-950/60 border-b border-slate-800 px-6 py-3 flex justify-between items-center">
                 <div class="flex items-center gap-2">
-                    <div class="w-2 h-2 rounded-full bg-amber-400"></div>
-                    <span class="text-xs font-bold text-amber-400 uppercase tracking-widest">${headerTitle}</span>
+                    <div class="w-2 h-2 rounded-full theme-bg"></div>
+                    <span class="text-xs font-bold theme-text uppercase tracking-widest">${headerTitle}</span>
                 </div>
             </div>
             <div class="custom-scroll overflow-x-auto">
@@ -215,11 +327,10 @@ function renderConsolidatedView(campaignsData, totalAgents) {
         bodyRows.forEach(row => {
             const firstCell = (row[0] || '').toString().toLowerCase();
             const isTotal = firstCell.includes('total') || firstCell.includes('grand total');
-            const rowClass = isTotal ? 'font-bold bg-slate-800/70 text-amber-300 border-t-2 border-slate-700' : 'hover:bg-slate-800/30 transition-colors text-slate-200';
+            const rowClass = isTotal ? 'total-row-custom font-bold bg-slate-800/70 theme-text border-t-2 border-slate-700' : 'hover:bg-slate-800/30 transition-colors';
 
             tableHtml += `<tr class="${rowClass}">`;
             
-            // Garantizamos que cada celda de datos se alinee con los encabezados
             for (let k = 0; k < headerRow.length; k++) {
                 const cellVal = row[k] !== undefined ? row[k] : '';
                 const alignClass = k === 0 ? 'text-left font-semibold' : 'text-right';
@@ -250,37 +361,30 @@ function getConditionalFormatting(val, colIdx, headerRow, campaignName = '') {
 
     if (isNaN(cleanVal)) return '';
 
-    // ==========================================
-    // CONVERSION RATE % (REGLAS ACTUALIZADAS)
-    // ==========================================
+    // CONVERSION RATE %
     if (colName.includes('CONVERSION') || colName.includes('CONVERSION RATE') || colName.includes('CONV %')) {
         const campaignUpper = campaignName.toUpperCase();
-        
-        // Identificar si la campaña es EQ (CRC_QC - Comcast Equipment)
         const isEQ = campaignUpper.includes('CRC_QC') && !campaignUpper.includes('CRCC');
 
         if (isEQ) {
-            // EQ Stats: Verde > 60% | Amarillo 30% - 59% | Rojo 0% - 29%
             if (cleanVal >= 60) {
-                return 'background-color: rgba(16, 185, 129, 0.18); color: #34d399; font-weight: 700;'; // Verde
+                return 'background-color: rgba(16, 185, 129, 0.18); color: #34d399; font-weight: 700;';
             } else if (cleanVal >= 30) {
-                return 'background-color: rgba(245, 158, 11, 0.18); color: #fbbf24; font-weight: 700;'; // Amarillo
+                return 'background-color: rgba(245, 158, 11, 0.18); color: #fbbf24; font-weight: 700;';
             } else {
-                return 'background-color: rgba(239, 68, 68, 0.18); color: #f87171; font-weight: 700;'; // Rojo
+                return 'background-color: rgba(239, 68, 68, 0.18); color: #f87171; font-weight: 700;';
             }
         } else {
-            // CRCC Stats, Earthlink Stats y Optimum Stats: Verde > 40% | Amarillo 20% - 39% | Rojo 0% - 19%
             if (cleanVal >= 40) {
-                return 'background-color: rgba(16, 185, 129, 0.18); color: #34d399; font-weight: 700;'; // Verde
+                return 'background-color: rgba(16, 185, 129, 0.18); color: #34d399; font-weight: 700;';
             } else if (cleanVal >= 20) {
-                return 'background-color: rgba(245, 158, 11, 0.18); color: #fbbf24; font-weight: 700;'; // Amarillo
+                return 'background-color: rgba(245, 158, 11, 0.18); color: #fbbf24; font-weight: 700;';
             } else {
-                return 'background-color: rgba(239, 68, 68, 0.18); color: #f87171; font-weight: 700;'; // Rojo
+                return 'background-color: rgba(239, 68, 68, 0.18); color: #f87171; font-weight: 700;';
             }
         }
     }
 
-    // Productividad general (si no es Conversion Rate)
     if (colName.includes('PRODUCTIVITY')) {
         if (cleanVal >= 70) {
             return 'background-color: rgba(16, 185, 129, 0.18); color: #34d399; font-weight: 700;';
@@ -291,7 +395,6 @@ function getConditionalFormatting(val, colIdx, headerRow, campaignName = '') {
         }
     }
 
-    // RPC Rate (%) para TODOS los LOBs
     if (colName.includes('RPC RATE')) {
         if (cleanVal > 30) {
             return 'background-color: rgba(16, 185, 129, 0.18); color: #34d399; font-weight: 700;';
@@ -302,7 +405,6 @@ function getConditionalFormatting(val, colIdx, headerRow, campaignName = '') {
         }
     }
 
-    // Wrap Up Time
     if (colName.includes('WRAP')) {
         if (cleanVal <= 25) {
             return 'background-color: rgba(16, 185, 129, 0.18); color: #34d399; font-weight: 700;';
@@ -313,7 +415,6 @@ function getConditionalFormatting(val, colIdx, headerRow, campaignName = '') {
         }
     }
 
-    // Promises Per Hour (PPH) según LOB
     if (colName.includes('PROMISES') || colName.includes('PPH')) {
         const campaignUpper = campaignName.toUpperCase();
         const isCRC = campaignUpper.includes('CRC_QC') && !campaignUpper.includes('CRCC');
@@ -340,6 +441,9 @@ function getConditionalFormatting(val, colIdx, headerRow, campaignName = '') {
     return '';
 }
 
+// ==========================================
+// CARGA DE PESTAÑAS DEL LIBRO MAESTRO (INCLUYE LINKS EQ&FP)
+// ==========================================
 async function loadMasterSheetTab(sectionKey) {
     const tabMap = {
         'productivity': 'Productivity',
@@ -347,7 +451,8 @@ async function loadMasterSheetTab(sectionKey) {
         'call-review': 'Call audit Review',
         'call-summary': 'Call Audit Summary',
         'adherence': 'Adherence/AW Call Avoidance',
-        'directory': 'Directory'
+        'directory': 'Directory',
+        'links': 'Links EQ&FP'
     };
 
     const targetKeyword = tabMap[sectionKey];
@@ -378,11 +483,14 @@ async function loadMasterSheetTab(sectionKey) {
             targetTabName = allSheetTitles.find(title => title.toLowerCase().includes('commissions'));
         }
 
+        if (!targetTabName && sectionKey === 'links') {
+            targetTabName = allSheetTitles.find(title => title.toLowerCase().includes('links'));
+        }
+
         if (!targetTabName) {
             throw new Error(`No se encontró ninguna pestaña que coincida con "${targetKeyword}" en el Libro Maestro.`);
         }
 
-        // Si la sección es Productivity, limitamos el rango estrictamente a la fila 38
         const rangeSpec = (sectionKey === 'productivity') ? 'A1:AK38' : 'A1:AK500';
 
         const url = `https://sheets.googleapis.com/v4/spreadsheets/${masterId}?ranges=${encodeURIComponent(targetTabName)}!${rangeSpec}&includeGridData=true&key=${apiKey}`;
@@ -395,7 +503,7 @@ async function loadMasterSheetTab(sectionKey) {
         const rowMetadata = gridData?.rowMetadata || [];
 
         if (rowData.length === 0) {
-            container.innerHTML = `<div class="p-8 bg-slate-900 border border-slate-800 rounded-2xl text-slate-400 text-center text-xs">Sin información disponible en "${targetTabName}".</div>`;
+            container.innerHTML = `<div class="p-8 theme-panel border rounded-2xl theme-muted text-center text-xs">Sin información disponible en "${targetTabName}".</div>`;
             return;
         }
 
@@ -414,21 +522,23 @@ function renderMasterTableWithStyles(title, rowData, rowMetadata = []) {
     if (!container) return;
 
     const isCommissions = title.toLowerCase().includes('commissions');
+    const isLinksTab = title.toLowerCase().includes('links');
     const tableLayoutClass = isCommissions ? 'table-fixed w-full' : 'w-full';
     const textSize = isCommissions ? 'text-[10px]' : 'text-xs';
-    const cellPadding = isCommissions ? 'px-1 py-1.5' : 'p-3';
+    const cellPadding = isCommissions ? 'px-1 py-1.5' : 'p-3.5';
+    const isLight = document.documentElement.classList.contains('is-light-mode');
 
     const tableCard = document.createElement('div');
-    tableCard.className = "bg-slate-900/90 backdrop-blur-md rounded-2xl border border-slate-800 shadow-2xl overflow-hidden flex flex-col";
+    tableCard.className = "theme-panel rounded-2xl border shadow-2xl overflow-hidden flex flex-col";
 
     let html = `
-        <div class="bg-slate-900 border-b border-slate-800 px-6 py-2.5 flex items-center justify-between shrink-0">
+        <div class="card-header-bar bg-slate-950/60 border-b border-slate-800 px-6 py-3 flex items-center justify-between shrink-0">
             <div class="flex items-center gap-2">
-                <div class="w-2 h-2 rounded-full bg-amber-400"></div>
-                <span class="text-xs font-bold text-amber-400 uppercase tracking-widest">${title}</span>
+                <div class="w-2 h-2 rounded-full theme-bg"></div>
+                <span class="text-xs font-bold theme-text uppercase tracking-widest">${title}</span>
             </div>
-            ${!isCommissions ? `
-            <span class="text-[10px] text-slate-400 font-medium bg-slate-800/80 px-3 py-0.5 rounded-full border border-slate-700">
+            ${!isCommissions && !isLinksTab ? `
+            <span class="text-[10px] theme-muted font-medium theme-sub px-3 py-0.5 rounded-full border">
                 ← Desliza horizontalmente →
             </span>` : ''}
         </div>
@@ -456,7 +566,7 @@ function renderMasterTableWithStyles(title, rowData, rowMetadata = []) {
         html += `<tr class="${rowClass}">`;
 
         cells.forEach((cell, colIdx) => {
-            const val = cell.formattedValue !== undefined ? cell.formattedValue : '';
+            const val = (cell.formattedValue !== undefined ? cell.formattedValue : '').trim();
             const fmt = cell.effectiveFormat || {};
             
             const bgRgb = fmt.backgroundColor || {};
@@ -472,6 +582,8 @@ function renderMasterTableWithStyles(title, rowData, rowMetadata = []) {
             let wrapClass = '';
             if (isCommissions) {
                 wrapClass = 'whitespace-normal break-words text-center leading-tight';
+            } else if (isLinksTab) {
+                wrapClass = colIdx === 2 ? 'whitespace-normal min-w-[260px]' : 'whitespace-nowrap';
             } else {
                 const isNoteCol = val.length > 50 || (rowData[0]?.values?.[colIdx]?.formattedValue || '').toUpperCase().includes('NOTE');
                 wrapClass = isNoteCol ? 'whitespace-normal break-words max-w-md min-w-[280px]' : 'whitespace-nowrap min-w-[120px]';
@@ -482,7 +594,7 @@ function renderMasterTableWithStyles(title, rowData, rowMetadata = []) {
                 const brightness = (r * 299 + g * 587 + b * 114) / 1000;
                 styleAttr += brightness > 128 ? 'color: #0f172a; font-weight: 600; ' : 'color: #ffffff; font-weight: 600; ';
             } else {
-                styleAttr += 'color: #f8fafc; ';
+                styleAttr += isLight ? 'color: #0f172a; ' : 'color: #f8fafc; ';
             }
 
             if (fmt.textFormat?.bold) {
@@ -490,11 +602,24 @@ function renderMasterTableWithStyles(title, rowData, rowMetadata = []) {
             }
 
             let content = val;
-            if (cell.hyperlink) {
-                content = `<a href="${cell.hyperlink}" target="_blank" class="text-sky-400 underline hover:text-sky-300 font-medium">${val}</a>`;
+            const rawUrl = cell.hyperlink || (val.startsWith('http://') || val.startsWith('https://') ? val : '');
+
+            if (!isHeader && rawUrl) {
+                if (isLinksTab) {
+                    content = `
+                        <a href="${rawUrl}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg theme-soft-bg theme-text hover:underline font-semibold border theme-border transition-all">
+                            <span>Abrir Enlace</span>
+                            <span>↗</span>
+                        </a>
+                    `;
+                } else {
+                    content = `<a href="${rawUrl}" target="_blank" class="text-sky-500 underline hover:text-sky-400 font-medium">${val}</a>`;
+                }
+            } else if (!isHeader && isLinksTab && colIdx === 0) {
+                content = `<span class="font-bold">${val}</span>`;
             }
 
-            html += `<${tag} class="${cellPadding} border-r border-slate-800/50 align-top ${wrapClass}" style="${styleAttr}">${content}</${tag}>`;
+            html += `<${tag} class="${cellPadding} border-r border-slate-800/50 align-middle ${wrapClass}" style="${styleAttr}">${content}</${tag}>`;
         });
 
         html += `</tr>`;
@@ -508,6 +633,82 @@ function renderMasterTableWithStyles(title, rowData, rowMetadata = []) {
 
     tableCard.innerHTML = html;
     container.appendChild(tableCard);
+}
+
+// ==========================================
+// MÓDULO DE SUGERENCIAS -> GOOGLE CHAT
+// ==========================================
+function openSuggestionModal() {
+    const modal = document.getElementById('suggestion-modal');
+    const status = document.getElementById('sug-status');
+    if (status) status.textContent = '';
+    if (modal) modal.classList.remove('hidden');
+}
+
+function closeSuggestionModal() {
+    const modal = document.getElementById('suggestion-modal');
+    if (modal) modal.classList.add('hidden');
+}
+
+async function sendSuggestionToChat() {
+    const name = document.getElementById('sug-name').value.trim();
+    const email = document.getElementById('sug-email').value.trim();
+    const text = document.getElementById('sug-text').value.trim();
+    const status = document.getElementById('sug-status');
+    const btn = document.getElementById('sug-submit-btn');
+
+    if (!name || !email || !text) {
+        status.className = "text-[11px] font-semibold text-rose-400";
+        status.textContent = "Por favor completa todos los campos.";
+        return;
+    }
+
+    if (!CONFIG.CHAT_WEBHOOK_URL || CONFIG.CHAT_WEBHOOK_URL.includes('PEGA_AQUI')) {
+        status.className = "text-[11px] font-semibold text-amber-400";
+        status.textContent = "Falta configurar CHAT_WEBHOOK_URL en config.js.";
+        return;
+    }
+
+    btn.disabled = true;
+    btn.textContent = "Enviando...";
+    status.className = "text-[11px] font-semibold text-slate-300 animate-pulse";
+    status.textContent = "Enviando sugerencia al canal de Google Chat...";
+
+    const chatMessage = {
+        text: `💡 *NUEVA SUGERENCIA — EQ & FP CONTROL CENTER*\n\n` +
+              `👤 *Agente:* ${name}\n` +
+              `📧 *Roundcube:* ${email}\n` +
+              `📝 *Sugerencia:*\n${text}`
+    };
+
+    try {
+        await fetch(CONFIG.CHAT_WEBHOOK_URL, {
+            method: 'POST',
+            mode: 'no-cors',
+            headers: {
+                'Content-Type': 'application/json; charset=UTF-8'
+            },
+            body: JSON.stringify(chatMessage)
+        });
+
+        status.className = "text-[11px] font-semibold text-emerald-400";
+        status.textContent = "¡Sugerencia enviada correctamente a Google Chat!";
+        
+        document.getElementById('sug-name').value = '';
+        document.getElementById('sug-email').value = '';
+        document.getElementById('sug-text').value = '';
+
+        setTimeout(() => {
+            closeSuggestionModal();
+            btn.disabled = false;
+            btn.textContent = "Enviar a Google Chat";
+        }, 1500);
+    } catch (err) {
+        status.className = "text-[11px] font-semibold text-rose-400";
+        status.textContent = "Error al enviar la sugerencia. Intenta de nuevo.";
+        btn.disabled = false;
+        btn.textContent = "Enviar a Google Chat";
+    }
 }
 
 function refreshCurrentView() {
