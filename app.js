@@ -58,7 +58,6 @@ function applyBgMode(modeKey, reApplyAccent = true) {
     const btn = document.getElementById('bg-mode-btn');
     const mode = BG_MODES[modeKey] || BG_MODES.midnight;
 
-    // Limpiar clases y estilos inline previos
     htmlEl.classList.remove('theme-daylight', 'theme-sand', 'is-light-mode');
     htmlEl.style.removeProperty('--bg-main');
     htmlEl.style.removeProperty('--bg-panel');
@@ -442,7 +441,72 @@ function getConditionalFormatting(val, colIdx, headerRow, campaignName = '') {
 }
 
 // ==========================================
-// CARGA DE PESTAÑAS DEL LIBRO MAESTRO (INCLUYE LINKS EQ&FP)
+// FILTROS LOCALES EN CALL AUDIT REVIEW (LOCALSTORAGE POR AGENTE)
+// ==========================================
+function getCallReviewFilters() {
+    try {
+        return JSON.parse(localStorage.getItem('eqfp_call_review_filters')) || {
+            agent: '',
+            service: '',
+            date: ''
+        };
+    } catch (e) {
+        return { agent: '', service: '', date: '' };
+    }
+}
+
+function saveCallReviewFilters(filters) {
+    localStorage.setItem('eqfp_call_review_filters', JSON.stringify(filters));
+}
+
+function applyCallReviewFilters() {
+    const agentVal = (document.getElementById('filter-cr-agent')?.value || '').trim().toUpperCase();
+    const serviceVal = (document.getElementById('filter-cr-service')?.value || '').trim().toUpperCase();
+    const dateVal = (document.getElementById('filter-cr-date')?.value || '').trim();
+
+    saveCallReviewFilters({ agent: agentVal, service: serviceVal, date: dateVal });
+
+    const rows = document.querySelectorAll('#call-review-tbody tr[data-filterable="true"]');
+    let visibleCount = 0;
+
+    rows.forEach(tr => {
+        const rowAgent = (tr.getAttribute('data-agent') || '').toUpperCase();
+        const rowService = (tr.getAttribute('data-service') || '').toUpperCase();
+        const rowDate = (tr.getAttribute('data-date') || '').trim();
+
+        const matchAgent = !agentVal || rowAgent === agentVal;
+        const matchService = !serviceVal || rowService === serviceVal;
+        const matchDate = !dateVal || rowDate === dateVal;
+
+        if (matchAgent && matchService && matchDate) {
+            tr.classList.remove('hidden');
+            visibleCount++;
+        } else {
+            tr.classList.add('hidden');
+        }
+    });
+
+    const counterEl = document.getElementById('cr-visible-count');
+    if (counterEl) {
+        counterEl.textContent = `${visibleCount} registro${visibleCount === 1 ? '' : 's'}`;
+    }
+}
+
+function clearCallReviewFilters() {
+    saveCallReviewFilters({ agent: '', service: '', date: '' });
+    const agentSel = document.getElementById('filter-cr-agent');
+    const serviceSel = document.getElementById('filter-cr-service');
+    const dateSel = document.getElementById('filter-cr-date');
+
+    if (agentSel) agentSel.value = '';
+    if (serviceSel) serviceSel.value = '';
+    if (dateSel) dateSel.value = '';
+
+    applyCallReviewFilters();
+}
+
+// ==========================================
+// CARGA DE PESTAÑAS DEL LIBRO MAESTRO (INCLUYE LINKS EQ&FP Y FILTROS)
 // ==========================================
 async function loadMasterSheetTab(sectionKey) {
     const tabMap = {
@@ -491,9 +555,11 @@ async function loadMasterSheetTab(sectionKey) {
             throw new Error(`No se encontró ninguna pestaña que coincida con "${targetKeyword}" en el Libro Maestro.`);
         }
 
-        const rangeSpec = (sectionKey === 'productivity') ? 'A1:AK38' : 'A1:AK500';
+        const rangeSpec = (sectionKey === 'productivity') ? 'A1:AK38' : 'A1:AK1000';
 
+        // Usamos includeGridData=true para traer valores formateados, colores y metadatos de filas ocultas
         const url = `https://sheets.googleapis.com/v4/spreadsheets/${masterId}?ranges=${encodeURIComponent(targetTabName)}!${rangeSpec}&includeGridData=true&key=${apiKey}`;
+        
         const res = await fetch(url);
         if (!res.ok) throw new Error(`Status ${res.status}: Revisa que la pestaña "${targetTabName}" esté accesible.`);
         
@@ -523,57 +589,88 @@ function renderMasterTableWithStyles(title, rowData, rowMetadata = []) {
 
     const isCommissions = title.toLowerCase().includes('commissions');
     const isLinksTab = title.toLowerCase().includes('links');
+    const isCallReview = title.toLowerCase().includes('call audit review');
     const tableLayoutClass = isCommissions ? 'table-fixed w-full' : 'w-full';
     const textSize = isCommissions ? 'text-[10px]' : 'text-xs';
     const cellPadding = isCommissions ? 'px-1 py-1.5' : 'p-3.5';
     const isLight = document.documentElement.classList.contains('is-light-mode');
 
+    const now = new Date();
+    const currentMonth = now.getMonth() + 1;
+    const currentYear = now.getFullYear();
+
+    // Sets para poblar opciones únicas de los selectores en Call Audit Review
+    const uniqueAgents = new Set();
+    const uniqueServices = new Set();
+    const uniqueDates = new Set();
+
     const tableCard = document.createElement('div');
     tableCard.className = "theme-panel rounded-2xl border shadow-2xl overflow-hidden flex flex-col";
 
-    let html = `
-        <div class="card-header-bar bg-slate-950/60 border-b border-slate-800 px-6 py-3 flex items-center justify-between shrink-0">
-            <div class="flex items-center gap-2">
-                <div class="w-2 h-2 rounded-full theme-bg"></div>
-                <span class="text-xs font-bold theme-text uppercase tracking-widest">${title}</span>
-            </div>
-            ${!isCommissions && !isLinksTab ? `
-            <span class="text-[10px] theme-muted font-medium theme-sub px-3 py-0.5 rounded-full border">
-                ← Desliza horizontalmente →
-            </span>` : ''}
-        </div>
-        
-        <div class="${isCommissions ? 'w-full overflow-hidden' : 'custom-scroll overflow-x-auto'}">
-            <table class="${tableLayoutClass} ${textSize} text-left border-collapse">
-                <tbody class="divide-y divide-slate-800/50">
-    `;
+    let rowsHtml = '';
+    let visibleRowCounter = 0;
 
     rowData.forEach((row, rowIndex) => {
         const meta = rowMetadata[rowIndex] || {};
-        const isHidden = meta.hiddenByFilter || meta.hiddenDimension;
 
-        if (isHidden) return;
+        // 1. Ignorar filas ocultas en el Sheet
+        if (meta.hiddenByFilter || meta.hiddenDimension) {
+            return;
+        }
 
         const cells = row.values || [];
-        if (cells.length === 0 || cells.every(c => !c.formattedValue)) return;
+        if (cells.length === 0 || cells.every(c => !c.formattedValue || c.formattedValue.toString().trim() === '')) {
+            return;
+        }
 
-        const isHeader = rowIndex === 0;
+        const isHeader = visibleRowCounter === 0;
+
+        // 2. Filtro de mes actual y recolección de valores para selectores en Call Audit Review
+        const rowAgentVal = (cells[1]?.formattedValue || '').toString().trim();   // Columna B = AGENT
+        const rowServiceVal = (cells[2]?.formattedValue || '').toString().trim(); // Columna C = SERVICE
+        const rowDateVal = (cells[6]?.formattedValue || '').toString().trim();    // Columna G = DATE
+
+        if (!isHeader && isCallReview) {
+            if (rowDateVal && rowDateVal.includes('/')) {
+                const parts = rowDateVal.split('/');
+                if (parts.length === 3) {
+                    const rowMonth = parseInt(parts[0], 10);
+                    const rowYear = parseInt(parts[2], 10);
+                    if (!isNaN(rowMonth) && !isNaN(rowYear)) {
+                        if (rowYear < currentYear || (rowYear === currentYear && rowMonth < currentMonth)) {
+                            return;
+                        }
+                    }
+                }
+            }
+
+            if (rowAgentVal) uniqueAgents.add(rowAgentVal);
+            if (rowServiceVal) uniqueServices.add(rowServiceVal);
+            if (rowDateVal) uniqueDates.add(rowDateVal);
+        }
+
+        visibleRowCounter++;
+
         const tag = isHeader ? 'th' : 'td';
-        const rowClass = isHeader 
-            ? 'bg-slate-950/95 font-bold border-b border-slate-800 uppercase tracking-wider sticky top-0 z-20' 
+        const rowClass = isHeader
+            ? 'bg-slate-950/95 font-bold border-b border-slate-800 uppercase tracking-wider sticky top-0 z-20'
             : 'hover:bg-slate-800/40 transition-colors';
 
-        html += `<tr class="${rowClass}">`;
+        const filterAttrs = (!isHeader && isCallReview)
+            ? `data-filterable="true" data-agent="${rowAgentVal.replace(/"/g, '&quot;')}" data-service="${rowServiceVal.replace(/"/g, '&quot;')}" data-date="${rowDateVal.replace(/"/g, '&quot;')}"`
+            : '';
+
+        rowsHtml += `<tr class="${rowClass}" ${filterAttrs}>`;
 
         cells.forEach((cell, colIdx) => {
             const val = (cell.formattedValue !== undefined ? cell.formattedValue : '').trim();
             const fmt = cell.effectiveFormat || {};
-            
+
             const bgRgb = fmt.backgroundColor || {};
             const r = Math.round((bgRgb.red || 0) * 255);
             const g = Math.round((bgRgb.green || 0) * 255);
             const b = Math.round((bgRgb.blue || 0) * 255);
-            
+
             const hasCustomBg = bgRgb.red !== undefined || bgRgb.green !== undefined || bgRgb.blue !== undefined;
             const isPureWhite = r > 240 && g > 240 && b > 240;
 
@@ -619,13 +716,82 @@ function renderMasterTableWithStyles(title, rowData, rowMetadata = []) {
                 content = `<span class="font-bold">${val}</span>`;
             }
 
-            html += `<${tag} class="${cellPadding} border-r border-slate-800/50 align-middle ${wrapClass}" style="${styleAttr}">${content}</${tag}>`;
+            rowsHtml += `<${tag} class="${cellPadding} border-r border-slate-800/50 align-middle ${wrapClass}" style="${styleAttr}">${content}</${tag}>`;
         });
 
-        html += `</tr>`;
+        rowsHtml += `</tr>`;
     });
 
-    html += `
+    // Barra de filtros exclusiva para Call Audit Review
+    let filterBarHtml = '';
+    if (isCallReview) {
+        const agentOptions = Array.from(uniqueAgents).sort().map(a => `<option value="${a}">${a}</option>`).join('');
+        const serviceOptions = Array.from(uniqueServices).sort().map(s => `<option value="${s}">${s}</option>`).join('');
+        const dateOptions = Array.from(uniqueDates).sort().reverse().map(d => `<option value="${d}">${d}</option>`).join('');
+
+        const selectClass = isLight
+            ? 'bg-white border border-slate-300 text-slate-900 rounded-xl px-3 py-1.5 text-xs font-semibold focus:outline-none focus:border-slate-500 shadow-sm'
+            : 'bg-slate-950 border border-slate-700 text-slate-100 rounded-xl px-3 py-1.5 text-xs font-semibold focus:outline-none focus:border-slate-500 shadow-inner';
+
+        filterBarHtml = `
+            <div class="theme-sub border-b px-6 py-3 flex flex-wrap items-center justify-between gap-3">
+                <div class="flex flex-wrap items-center gap-3">
+                    <span class="text-[11px] font-extrabold theme-text uppercase tracking-wider flex items-center gap-1.5">
+                        🔍 Filtrar Auditorías:
+                    </span>
+
+                    <div class="flex items-center gap-1.5">
+                        <label for="filter-cr-agent" class="text-[10px] font-bold theme-muted uppercase">Agent:</label>
+                        <select id="filter-cr-agent" onchange="applyCallReviewFilters()" class="${selectClass}">
+                            <option value="">Todos los Agentes</option>
+                            ${agentOptions}
+                        </select>
+                    </div>
+
+                    <div class="flex items-center gap-1.5">
+                        <label for="filter-cr-service" class="text-[10px] font-bold theme-muted uppercase">Service:</label>
+                        <select id="filter-cr-service" onchange="applyCallReviewFilters()" class="${selectClass}">
+                            <option value="">Todos los Servicios</option>
+                            ${serviceOptions}
+                        </select>
+                    </div>
+
+                    <div class="flex items-center gap-1.5">
+                        <label for="filter-cr-date" class="text-[10px] font-bold theme-muted uppercase">Date:</label>
+                        <select id="filter-cr-date" onchange="applyCallReviewFilters()" class="${selectClass}">
+                            <option value="">Todas las Fechas</option>
+                            ${dateOptions}
+                        </select>
+                    </div>
+
+                    <button onclick="clearCallReviewFilters()" class="px-3 py-1.5 rounded-xl text-xs font-bold theme-soft-bg theme-text border theme-border hover:opacity-85 transition-all">
+                        Limpiar Filtros
+                    </button>
+                </div>
+
+                <span id="cr-visible-count" class="text-[11px] font-bold theme-muted theme-panel px-3 py-1 rounded-full border">
+                    ${Math.max(0, visibleRowCounter - 1)} registros
+                </span>
+            </div>
+        `;
+    }
+
+    let html = `
+        <div class="card-header-bar bg-slate-950/60 border-b border-slate-800 px-6 py-3 flex items-center justify-between shrink-0">
+            <div class="flex items-center gap-2">
+                <div class="w-2 h-2 rounded-full theme-bg"></div>
+                <span class="text-xs font-bold theme-text uppercase tracking-widest">${title}</span>
+            </div>
+            ${!isCommissions && !isLinksTab ? `
+            <span class="text-[10px] theme-muted font-medium theme-sub px-3 py-0.5 rounded-full border">
+                ← Desliza horizontalmente →
+            </span>` : ''}
+        </div>
+        ${filterBarHtml}
+        <div class="${isCommissions ? 'w-full overflow-hidden' : 'custom-scroll overflow-x-auto'}">
+            <table class="${tableLayoutClass} ${textSize} text-left border-collapse">
+                <tbody id="${isCallReview ? 'call-review-tbody' : ''}" class="divide-y divide-slate-800/50">
+                    ${rowsHtml}
                 </tbody>
             </table>
         </div>
@@ -633,6 +799,30 @@ function renderMasterTableWithStyles(title, rowData, rowMetadata = []) {
 
     tableCard.innerHTML = html;
     container.appendChild(tableCard);
+
+    // Restaurar filtros guardados en localStorage del agente automáticamente
+    if (isCallReview) {
+        const saved = getCallReviewFilters();
+        const agentSel = document.getElementById('filter-cr-agent');
+        const serviceSel = document.getElementById('filter-cr-service');
+        const dateSel = document.getElementById('filter-cr-date');
+
+        if (agentSel && saved.agent) {
+            Array.from(agentSel.options).forEach(opt => {
+                if (opt.value.toUpperCase() === saved.agent) agentSel.value = opt.value;
+            });
+        }
+        if (serviceSel && saved.service) {
+            Array.from(serviceSel.options).forEach(opt => {
+                if (opt.value.toUpperCase() === saved.service) serviceSel.value = opt.value;
+            });
+        }
+        if (dateSel && saved.date) {
+            dateSel.value = saved.date;
+        }
+
+        applyCallReviewFilters();
+    }
 }
 
 // ==========================================
