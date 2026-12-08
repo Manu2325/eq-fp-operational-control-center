@@ -441,6 +441,53 @@ function getConditionalFormatting(val, colIdx, headerRow, campaignName = '') {
 }
 
 // ==========================================
+// FORMATEO DE NOTAS DE AUDITORÍA (ESTILO GOOGLE SHEET)
+// ==========================================
+function formatAuditNoteHtml(rawText, isLight) {
+    if (!rawText) return '';
+
+    // Escapar HTML básico manteniendo saltos de línea originales del Sheet
+    let escaped = rawText
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+
+    // Limpiar enlaces markdown [texto](url) para que se vean limpios y clicables
+    escaped = escaped.replace(/\[([^\]]+)\]\((https?:\/\/[^\)]+)\)/g, '<a href="$2" target="_blank" class="text-sky-400 underline hover:text-sky-300 font-medium">$1</a>');
+
+    const lines = escaped.split(/\r?\n/);
+
+    const formattedLines = lines.map(line => {
+        const trimmed = line.trim();
+        if (!trimmed) return '<div class="h-2"></div>';
+
+        // Títulos principales de sección dentro de la nota (ej. Key Strengths, Critical Failures & Coaching Opportunities)
+        if (/^(Key Strengths|Critical Failures.*|Coaching Opportunities.*)$/i.test(trimmed)) {
+            const badgeColor = /Critical Failures/i.test(trimmed)
+                ? (isLight ? 'bg-rose-100 text-rose-800 border-rose-300' : 'bg-rose-500/15 text-rose-300 border-rose-500/30')
+                : (/Coaching/i.test(trimmed)
+                    ? (isLight ? 'bg-amber-100 text-amber-800 border-amber-300' : 'bg-amber-500/15 text-amber-300 border-amber-500/30')
+                    : (isLight ? 'bg-emerald-100 text-emerald-800 border-emerald-300' : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'));
+
+            return `<div class="mt-2.5 mb-1.5 text-center"><span class="inline-block px-3 py-0.5 rounded-full text-[11px] font-extrabold uppercase tracking-wider border ${badgeColor}">${trimmed}</span></div>`;
+        }
+
+        // Subtítulos antes de dos puntos (ej. "100% Authentication & Callback Consent: ...")
+        const colonIdx = trimmed.indexOf(':');
+        if (colonIdx > 0 && colonIdx < 75 && !trimmed.startsWith('http')) {
+            const heading = trimmed.substring(0, colonIdx + 1);
+            const rest = trimmed.substring(colonIdx + 1);
+            const titleColor = isLight ? 'text-slate-900 font-bold' : 'text-white font-bold';
+            return `<p class="mb-2 leading-relaxed"><span class="${titleColor}">${heading}</span>${rest}</p>`;
+        }
+
+        return `<p class="mb-2 leading-relaxed">${trimmed}</p>`;
+    });
+
+    return `<div class="text-xs leading-relaxed space-y-0.5">${formattedLines.join('')}</div>`;
+}
+
+// ==========================================
 // FILTROS LOCALES EN CALL AUDIT REVIEW (LOCALSTORAGE POR AGENTE)
 // ==========================================
 function getCallReviewFilters() {
@@ -557,7 +604,6 @@ async function loadMasterSheetTab(sectionKey) {
 
         const rangeSpec = (sectionKey === 'productivity') ? 'A1:AK38' : 'A1:AK1000';
 
-        // Usamos includeGridData=true para traer valores formateados, colores y metadatos de filas ocultas
         const url = `https://sheets.googleapis.com/v4/spreadsheets/${masterId}?ranges=${encodeURIComponent(targetTabName)}!${rangeSpec}&includeGridData=true&key=${apiKey}`;
         
         const res = await fetch(url);
@@ -592,14 +638,13 @@ function renderMasterTableWithStyles(title, rowData, rowMetadata = []) {
     const isCallReview = title.toLowerCase().includes('call audit review');
     const tableLayoutClass = isCommissions ? 'table-fixed w-full' : 'w-full';
     const textSize = isCommissions ? 'text-[10px]' : 'text-xs';
-    const cellPadding = isCommissions ? 'px-1 py-1.5' : 'p-3.5';
+    const cellPadding = isCommissions ? 'px-1 py-1.5' : (isCallReview ? 'px-3 py-2.5' : 'p-3.5');
     const isLight = document.documentElement.classList.contains('is-light-mode');
 
     const now = new Date();
     const currentMonth = now.getMonth() + 1;
     const currentYear = now.getFullYear();
 
-    // Sets para poblar opciones únicas de los selectores en Call Audit Review
     const uniqueAgents = new Set();
     const uniqueServices = new Set();
     const uniqueDates = new Set();
@@ -613,7 +658,6 @@ function renderMasterTableWithStyles(title, rowData, rowMetadata = []) {
     rowData.forEach((row, rowIndex) => {
         const meta = rowMetadata[rowIndex] || {};
 
-        // 1. Ignorar filas ocultas en el Sheet
         if (meta.hiddenByFilter || meta.hiddenDimension) {
             return;
         }
@@ -625,7 +669,6 @@ function renderMasterTableWithStyles(title, rowData, rowMetadata = []) {
 
         const isHeader = visibleRowCounter === 0;
 
-        // 2. Filtro de mes actual y recolección de valores para selectores en Call Audit Review
         const rowAgentVal = (cells[1]?.formattedValue || '').toString().trim();   // Columna B = AGENT
         const rowServiceVal = (cells[2]?.formattedValue || '').toString().trim(); // Columna C = SERVICE
         const rowDateVal = (cells[6]?.formattedValue || '').toString().trim();    // Columna G = DATE
@@ -664,6 +707,7 @@ function renderMasterTableWithStyles(title, rowData, rowMetadata = []) {
 
         cells.forEach((cell, colIdx) => {
             const val = (cell.formattedValue !== undefined ? cell.formattedValue : '').trim();
+            const headerLabel = (rowData[0]?.values?.[colIdx]?.formattedValue || '').toUpperCase().trim();
             const fmt = cell.effectiveFormat || {};
 
             const bgRgb = fmt.backgroundColor || {};
@@ -675,14 +719,34 @@ function renderMasterTableWithStyles(title, rowData, rowMetadata = []) {
             const isPureWhite = r > 240 && g > 240 && b > 240;
 
             let styleAttr = '';
-
             let wrapClass = '';
+            let alignClass = isCallReview ? 'align-top' : 'align-middle';
+
             if (isCommissions) {
                 wrapClass = 'whitespace-normal break-words text-center leading-tight';
             } else if (isLinksTab) {
                 wrapClass = colIdx === 2 ? 'whitespace-normal min-w-[260px]' : 'whitespace-nowrap';
+            } else if (isCallReview) {
+                // Ajuste compacto y ordenado de anchos para Call Audit Review
+                if (headerLabel === 'NOTE' || colIdx === 8) {
+                    wrapClass = 'whitespace-normal min-w-[460px] max-w-[540px] text-left';
+                } else if (colIdx >= 9) {
+                    // Columnas numéricas de puntuación (Tone, Top-Down, Make an Offer, etc.)
+                    wrapClass = isHeader
+                        ? 'whitespace-normal leading-tight text-center min-w-[105px] max-w-[120px] text-[10px]'
+                        : 'whitespace-nowrap text-center font-bold min-w-[105px] max-w-[120px]';
+                } else if (colIdx === 0 || headerLabel === 'FORM' || headerLabel === 'COMPLIANCE') {
+                    wrapClass = 'whitespace-nowrap text-center min-w-[85px]';
+                } else if (headerLabel === 'SERVICE' || headerLabel === 'ACCOUNT #' || headerLabel === 'DATE') {
+                    wrapClass = 'whitespace-nowrap text-center min-w-[105px]';
+                } else if (headerLabel === 'PHONE #') {
+                    wrapClass = 'whitespace-nowrap text-center min-w-[125px]';
+                } else {
+                    // AGENT y CLIENT NAME
+                    wrapClass = 'whitespace-nowrap text-left min-w-[155px]';
+                }
             } else {
-                const isNoteCol = val.length > 50 || (rowData[0]?.values?.[colIdx]?.formattedValue || '').toUpperCase().includes('NOTE');
+                const isNoteCol = val.length > 50 || headerLabel.includes('NOTE');
                 wrapClass = isNoteCol ? 'whitespace-normal break-words max-w-md min-w-[280px]' : 'whitespace-nowrap min-w-[120px]';
             }
 
@@ -701,7 +765,23 @@ function renderMasterTableWithStyles(title, rowData, rowMetadata = []) {
             let content = val;
             const rawUrl = cell.hyperlink || (val.startsWith('http://') || val.startsWith('https://') ? val : '');
 
-            if (!isHeader && rawUrl) {
+            if (!isHeader && isCallReview && (headerLabel === 'NOTE' || colIdx === 8)) {
+                content = formatAuditNoteHtml(val, isLight);
+            } else if (!isHeader && isCallReview && headerLabel === 'COMPLIANCE') {
+                const upper = val.toUpperCase();
+                if (upper === 'PASS') {
+                    content = `<span class="inline-block px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-600 text-white shadow-sm">PASS</span>`;
+                } else if (upper === 'FAIL') {
+                    content = `<span class="inline-block px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-rose-600 text-white shadow-sm">FAIL</span>`;
+                }
+            } else if (!isHeader && isCallReview && headerLabel === 'FORM') {
+                const upper = val.toUpperCase();
+                if (upper === 'YES') {
+                    content = `<span class="inline-block px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-400 border border-amber-500/40">YES</span>`;
+                } else if (upper === 'NO') {
+                    content = `<span class="inline-block px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-500/20 text-rose-400 border border-rose-500/40">NO</span>`;
+                }
+            } else if (!isHeader && rawUrl) {
                 if (isLinksTab) {
                     content = `
                         <a href="${rawUrl}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg theme-soft-bg theme-text hover:underline font-semibold border theme-border transition-all">
@@ -716,7 +796,7 @@ function renderMasterTableWithStyles(title, rowData, rowMetadata = []) {
                 content = `<span class="font-bold">${val}</span>`;
             }
 
-            rowsHtml += `<${tag} class="${cellPadding} border-r border-slate-800/50 align-middle ${wrapClass}" style="${styleAttr}">${content}</${tag}>`;
+            rowsHtml += `<${tag} class="${cellPadding} border-r border-slate-800/50 ${alignClass} ${wrapClass}" style="${styleAttr}">${content}</${tag}>`;
         });
 
         rowsHtml += `</tr>`;
@@ -800,7 +880,6 @@ function renderMasterTableWithStyles(title, rowData, rowMetadata = []) {
     tableCard.innerHTML = html;
     container.appendChild(tableCard);
 
-    // Restaurar filtros guardados en localStorage del agente automáticamente
     if (isCallReview) {
         const saved = getCallReviewFilters();
         const agentSel = document.getElementById('filter-cr-agent');
